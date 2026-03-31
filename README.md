@@ -10,9 +10,20 @@ The **GSAWatcher script** addresses this challenge by monitoring GSA Client serv
 > If an administrator or helpdesk needs to intentionally disable GSA (e.g., for troubleshooting), the auto-restart behavior can be suppressed by setting the `IsAntiTamperingDisabled` registry value to `1` under `HKLM:\Software\Microsoft\Global Secure Access Client`. When this value is set, the script will not restart stopped services.
 
 # How GSAWatcher works
-The **GSAWatcher** script creates a **Scheduled Task** named **GSAWatcher** under the **Microsoft\GlobalSecureAccess** folder. This task runs as **SYSTEM** and is responsible for **automatically restarting Global Secure Access Client services** when they stop.
 
-The task is triggered by the following events from the **Microsoft-Windows-Global Secure Access Client-Operational** event log:
+GSAWatcher operates through a lightweight, event-driven mechanism that requires no persistent background process or agent. The script registers a **Windows Scheduled Task** that responds in real time to GSA Client service stop events.
+
+### Deployment
+
+Running `GSAWatcher.ps1` creates a scheduled task named **GSAWatcher** under the `\Microsoft\GlobalSecureAccess\` task folder. The task:
+
+- Runs under the **SYSTEM** security context — no stored credentials required.
+- Executes only when triggered by specific event log entries — zero CPU/memory overhead at idle.
+- Enforces a **60-second execution time limit** per invocation to prevent runaway processes.
+
+### Event-driven triggers
+
+The task subscribes to the **Microsoft-Windows-Global Secure Access Client-Operational** event log and activates on the following events:
 
 | Event ID | Description |
 |----------|-------------|
@@ -20,19 +31,26 @@ The task is triggered by the following events from the **Microsoft-Windows-Globa
 | **206** | Global Secure Access Engine Service / Tunneling Service stopped |
 | **705** | Global Secure Access Client Manager Service stopped |
 
-When triggered, the task checks the registry key `HKLM:\Software\Microsoft\Global Secure Access Client` for the `IsAntiTamperingDisabled` value:
-- If `IsAntiTamperingDisabled` is **not set or not equal to 1**, the task waits 5 seconds and then restarts the following four services:
-  - **GlobalSecureAccessTunnelingService**
-  - **GlobalSecureAccessEngineService**
-  - **GlobalSecureAccessForwardingProfileService**
-  - **GlobalSecureAccessClientManagerService**
-- If `IsAntiTamperingDisabled` **equals 1**, the task exits without restarting services, respecting the intentional override.
+When a trigger fires, the task executes the following sequence:
 
-### Task settings
-- Runs only if a network connection is available
-- Starts when available (if a trigger was missed)
-- Does not stop if the device switches to battery power
-- Execution time limit of 60 seconds
+1. **Registry check** — Reads `HKLM:\Software\Microsoft\Global Secure Access Client\IsAntiTamperingDisabled`.
+2. **Decision gate**:
+   - If the value is **absent or not equal to `1`**, the task proceeds to restart all GSA services.
+   - If the value **equals `1`**, the task exits immediately — this is the administrator override (see [How to suppress auto-restart](#how-to-suppress-auto-restart)).
+3. **Service restart** — The following services are restarted:
+
+   | Service name | Role |
+   |--------------|------|
+   | `GlobalSecureAccessTunnelingService` | Creates the secure tunnel to the Global Secure Access cloud for traffic forwarding |
+   | `GlobalSecureAccessEngineService` | Evaluates network traffic and determines how it should be handled |
+   | `GlobalSecureAccessForwardingProfileService` | Applies traffic forwarding profile rules from Entra |
+   | `GlobalSecureAccessClientManagerService` | Manages client health, lifecycle, and connectivity state |
+
+### Security considerations
+
+- **No credentials stored** — The task runs as SYSTEM; no service accounts or secrets are required.
+- **Tamper-resistant by design** — The task is registered under a protected task path and only SYSTEM or local administrators can modify or remove it.
+- **Controlled override** — The registry-based kill switch (`IsAntiTamperingDisabled`) ensures authorized personnel can disable auto-restart without removing the task, preserving the audit trail in Task Scheduler history.
 
 ## Script requirements
 - Global Secure Access Client must be installed before running the script.
